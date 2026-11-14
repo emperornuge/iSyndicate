@@ -33,6 +33,12 @@ function userToRow(user) {
   for (const f of JSON_FIELDS) {
     row[f] = JSON.stringify(user[f] ?? (f === 'logs' || f === 'mobMembers' ? [] : {}));
   }
+  // Session-token hash (auth.js) — nullable; accounts that predate
+  // device-token auth have none until they recover with their recovery key.
+  row.tokenHash = user.tokenHash ?? null;
+  // Private recovery key (auth.js) — nullable; legacy accounts get one
+  // generated on their owner's next authenticated session, bots never do.
+  row.recoveryCode = user.recoveryCode ?? null;
   return row;
 }
 
@@ -43,6 +49,7 @@ let stmtAll;
 let stmtCount;
 let stmtInsert;
 let stmtUpdate;
+let stmtDelete;
 
 function initDb() {
   db.exec(`
@@ -68,11 +75,28 @@ function initDb() {
       logs TEXT NOT NULL DEFAULT '[]',
       lastTick INTEGER NOT NULL DEFAULT 0,
       lastIncomeTick INTEGER,
-      createdAt INTEGER NOT NULL
+      createdAt INTEGER NOT NULL,
+      tokenHash TEXT,
+      recoveryCode TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(lower(username));
     CREATE INDEX IF NOT EXISTS idx_users_code_upper ON users(upper(code));
   `);
+
+  // Migration for databases created before device-token auth: add the
+  // tokenHash column if it isn't there yet. Existing rows keep NULL —
+  // their owners get a token by recovering with their recovery key.
+  // Same guarded pattern for recoveryCode (added when the public
+  // recruit code and the private recovery key were split): legacy rows
+  // keep NULL until the owner's next authenticated session generates
+  // one (see sanitizeOwnerUser in game.js). Bots stay NULL forever.
+  const userColumns = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+  if (!userColumns.includes('tokenHash')) {
+    db.exec('ALTER TABLE users ADD COLUMN tokenHash TEXT');
+  }
+  if (!userColumns.includes('recoveryCode')) {
+    db.exec('ALTER TABLE users ADD COLUMN recoveryCode TEXT');
+  }
 
   stmtGet = db.prepare('SELECT * FROM users WHERE id = ?');
   stmtByUsername = db.prepare('SELECT * FROM users WHERE lower(username) = lower(?) LIMIT 1');
@@ -82,19 +106,20 @@ function initDb() {
   stmtInsert = db.prepare(`
     INSERT INTO users (id, username, code, level, exp, expNext, energy, maxEnergy,
       stamina, maxStamina, health, maxHealth, cash, bank, mobSize,
-      inventory, properties, mobMembers, logs, lastTick, lastIncomeTick, createdAt)
+      inventory, properties, mobMembers, logs, lastTick, lastIncomeTick, createdAt, tokenHash, recoveryCode)
     VALUES (@id, @username, @code, @level, @exp, @expNext, @energy, @maxEnergy,
       @stamina, @maxStamina, @health, @maxHealth, @cash, @bank, @mobSize,
-      @inventory, @properties, @mobMembers, @logs, @lastTick, @lastIncomeTick, @createdAt)
+      @inventory, @properties, @mobMembers, @logs, @lastTick, @lastIncomeTick, @createdAt, @tokenHash, @recoveryCode)
   `);
   stmtUpdate = db.prepare(`
     UPDATE users SET username=@username, code=@code, level=@level, exp=@exp, expNext=@expNext,
       energy=@energy, maxEnergy=@maxEnergy, stamina=@stamina, maxStamina=@maxStamina,
       health=@health, maxHealth=@maxHealth, cash=@cash, bank=@bank, mobSize=@mobSize,
       inventory=@inventory, properties=@properties, mobMembers=@mobMembers, logs=@logs,
-      lastTick=@lastTick, lastIncomeTick=@lastIncomeTick
+      lastTick=@lastTick, lastIncomeTick=@lastIncomeTick, tokenHash=@tokenHash, recoveryCode=@recoveryCode
     WHERE id=@id
   `);
+  stmtDelete = db.prepare('DELETE FROM users WHERE id = ?');
 }
 
 function getUser(id) {
@@ -129,6 +154,22 @@ function saveUser(user) {
   stmtUpdate.run(row);
 }
 
+// Permanently remove an account: delete its row and scrub its id from
+// every other player's mobMembers (keeping their mobSize consistent).
+// Returns false if the user didn't exist, so callers can stay idempotent.
+function deleteUser(id) {
+  if (!getUser(id)) return false;
+  for (const other of listUsers()) {
+    if (other.id !== id && other.mobMembers.includes(id)) {
+      other.mobMembers = other.mobMembers.filter(m => m !== id);
+      other.mobSize = Math.max(1, other.mobSize - 1);
+      saveUser(other);
+    }
+  }
+  stmtDelete.run(id);
+  return true;
+}
+
 module.exports = {
   initDb,
   getUser,
@@ -138,4 +179,5 @@ module.exports = {
   countUsers,
   createUser,
   saveUser,
+  deleteUser,
 };

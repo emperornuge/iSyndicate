@@ -3,6 +3,7 @@
  * Logic ported 1:1 from the original single-file prototype.
  */
 const { listUsers, saveUser, createUser, getUser } = require('./db');
+const { unclaimableTokenHash, generateRecoveryCode } = require('./auth');
 
 // ==========================================================
 // 1. GAME DATA CATALOGS (Missions, Items, Real Estate)
@@ -119,13 +120,17 @@ function processLevelUp(user) {
   }
 }
 
-// Helper to sanitize player object before sending to client
+// Helper to sanitize player object before sending to client.
+// NOTE: neither code is included here. The private recovery key
+// (recoveryCode) is a credential and must never reach a non-owner; the
+// public recruit code is the owner's to share, not ours to broadcast —
+// it is never part of a public payload either. Owner-authenticated
+// responses use sanitizeOwnerUser below, which adds both back.
 function sanitizeUser(user) {
   const power = computeBattlePower(user);
   return {
     id: user.id,
     username: user.username,
-    code: user.code,
     level: user.level,
     exp: user.exp,
     expNext: user.expNext,
@@ -147,6 +152,24 @@ function sanitizeUser(user) {
   };
 }
 
+// Owner-only variant: same payload plus BOTH codes, which the owner's
+// client needs for the Mob tab — the public recruit code (share to grow
+// your mob) and the private recovery key (login recovery + delete
+// confirmation). Only ever send this to the token-authenticated owner.
+//
+// Legacy backfill: accounts created before the recruit/recovery split
+// have recoveryCode NULL. The first time such an account's owner is
+// authenticated (this function only runs for them), generate and
+// persist a recovery key so every real account ends up with one.
+// Bots are excluded — theirs stays NULL, keeping them unclaimable.
+function sanitizeOwnerUser(user) {
+  if (!user.recoveryCode && !String(user.id).startsWith('bot_')) {
+    user.recoveryCode = generateRecoveryCode();
+    saveUser(user);
+  }
+  return { ...sanitizeUser(user), code: user.code, recoveryCode: user.recoveryCode };
+}
+
 // ==========================================================
 // 3. SEED BOTS + SERVER TICK LOOP
 // ==========================================================
@@ -164,6 +187,11 @@ function seedBots() {
         id: b.id,
         username: b.username,
         code: b.code,
+        // Unclaimable: the hash of a secret that is never stored, so no
+        // token exists that could ever log in as a bot (auth.js).
+        // recoveryCode stays NULL for bots for the same reason.
+        tokenHash: unclaimableTokenHash(),
+        recoveryCode: null,
         level: b.level,
         exp: 0,
         expNext: b.level * 100,
@@ -243,6 +271,7 @@ module.exports = {
   computeBattlePower,
   processLevelUp,
   sanitizeUser,
+  sanitizeOwnerUser,
   addLog,
   seedBots,
   startTick,

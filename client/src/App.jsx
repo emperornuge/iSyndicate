@@ -1,16 +1,20 @@
 import { useState, useEffect } from 'react';
-import { api } from './api.js';
+import { api, setSessionToken, clearSessionToken } from './api.js';
 
 const STORAGE_KEY = 'isyndicate_user';
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [loginName, setLoginName] = useState('');
+  const [needsCode, setNeedsCode] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
   const [tab, setTab] = useState('missions');
   const [catalogs, setCatalogs] = useState({ missions: [], items: [], properties: [] });
   const [targets, setTargets] = useState([]);
   const [bankAmount, setBankAmount] = useState('');
   const [inviteCodeInput, setInviteCodeInput] = useState('');
+  const [showDelete, setShowDelete] = useState(false);
+  const [deleteCode, setDeleteCode] = useState('');
   const [toast, setToast] = useState(null);
 
   const showToast = (msg, isError = false) => {
@@ -18,13 +22,40 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  // Login Function
+  // Sign-in completed: persist any freshly issued session token (account
+  // creation or recovery rotation) and remember the username for restore.
+  const completeSignIn = (data) => {
+    if (data.token) setSessionToken(data.token);
+    setUser(data.user);
+    setNeedsCode(false);
+    setRecoveryCode('');
+    localStorage.setItem(STORAGE_KEY, data.user.username);
+  };
+
+  // Login Function — one field, one tap for a new name. An existing name
+  // resumes silently when this device holds its session token; otherwise
+  // the server answers needsCode and we show the recovery prompt.
   const handleLogin = async () => {
     if (!loginName.trim()) return;
     const data = await api.login(loginName.trim());
     if (data.user) {
-      setUser(data.user);
-      localStorage.setItem(STORAGE_KEY, data.user.username);
+      completeSignIn(data);
+    } else if (data.needsCode) {
+      setNeedsCode(true);
+    } else if (data.error) {
+      showToast(data.error, true);
+    }
+  };
+
+  // Device recovery: name + private recovery key. The server rotates
+  // the token — this device gets the new one, the old device is
+  // signed out. (The public recruit code cannot recover an account.)
+  const handleRecovery = async () => {
+    if (!loginName.trim() || !recoveryCode.trim()) return;
+    const data = await api.login(loginName.trim(), recoveryCode.trim());
+    if (data.user) {
+      completeSignIn(data);
+      showToast('Account recovered! This device is signed in — your old device was signed out.');
     } else if (data.error) {
       showToast(data.error, true);
     }
@@ -36,7 +67,14 @@ export default function App() {
     if (saved && !user) {
       setLoginName(saved);
       api.login(saved).then((d) => {
-        if (d.user) setUser(d.user);
+        if (d.user) {
+          if (d.token) setSessionToken(d.token);
+          setUser(d.user);
+        } else if (d.needsCode) {
+          // No valid token on this device (new device, or the token was
+          // rotated elsewhere): ask for the recovery key to recover.
+          setNeedsCode(true);
+        }
       });
     }
 
@@ -51,6 +89,15 @@ export default function App() {
       const data = await api.getUser(user.id);
       if (data.user) {
         setUser(data.user);
+      } else if (data.authError) {
+        // Token rotated on another device or invalidated: sign this
+        // device out and offer code recovery for the same account.
+        clearSessionToken();
+        localStorage.removeItem(STORAGE_KEY);
+        setLoginName(user.username);
+        setNeedsCode(true);
+        setUser(null);
+        showToast('You were signed out on this device. Enter your recovery key to get back in.', true);
       }
     }, 3000);
     return () => clearInterval(interval);
@@ -120,12 +167,33 @@ export default function App() {
     }
   };
 
+  const deleteAccount = async () => {
+    const data = await api.deleteAccount(user.id, deleteCode.trim());
+    if (data.error) {
+      showToast(data.error, true);
+      return;
+    }
+    localStorage.removeItem(STORAGE_KEY);
+    clearSessionToken();
+    setShowDelete(false);
+    setDeleteCode('');
+    setUser(null);
+    setLoginName('');
+    showToast('Account deleted. Your empire is gone for good.');
+  };
+
   // LOGIN SCREEN
   if (!user) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen p-6 text-center">
         <h1 className="text-4xl font-extrabold tracking-wider text-red-600 mb-1 uppercase drop-shadow">iSyndicate</h1>
         <p className="text-slate-400 text-xs mb-8 tracking-widest uppercase">Underworld Syndicate Empire</p>
+
+        {toast && (
+          <div className={`w-full p-2 mb-4 text-center text-xs font-bold rounded ${toast.isError ? 'bg-red-900 text-red-200' : 'bg-emerald-900 text-emerald-200'}`}>
+            {toast.msg}
+          </div>
+        )}
 
         <div className="w-full dark-card p-6 rounded-xl space-y-4">
           <input
@@ -143,6 +211,34 @@ export default function App() {
             Enter Underworld
           </button>
         </div>
+
+        {needsCode && (
+          <div className="w-full dark-card p-6 rounded-xl space-y-4 border border-amber-700/60">
+            <p className="text-xs text-amber-300 font-bold leading-relaxed">
+              This mobster name is taken — enter its recovery key to prove it's yours. (The recovery key is the private key shown in the account's Mob tab — not the public recruit code.)
+            </p>
+            <input
+              type="text"
+              placeholder="Enter Recovery Key..."
+              value={recoveryCode}
+              onChange={(e) => setRecoveryCode(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleRecovery(); }}
+              className="w-full bg-slate-900 border border-amber-700 rounded-lg p-3 text-center text-white font-bold uppercase focus:outline-none focus:border-amber-400"
+            />
+            <button
+              onClick={handleRecovery}
+              className="w-full bg-amber-600 hover:bg-amber-500 font-bold py-3 rounded-lg text-white transition shadow-lg uppercase tracking-wider"
+            >
+              Recover My Account
+            </button>
+            <button
+              onClick={() => { setNeedsCode(false); setRecoveryCode(''); }}
+              className="w-full text-[11px] text-slate-400 underline"
+            >
+              Use a different name instead
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -319,9 +415,15 @@ export default function App() {
         {tab === 'mob' && (
           <div className="space-y-4">
             <div className="dark-card p-4 rounded-lg space-y-2 border border-slate-800 text-center">
-              <div className="text-xs text-slate-400">YOUR MOBSTER CODE</div>
+              <div className="text-xs text-slate-400">YOUR RECRUIT CODE — SHARE IT TO GROW YOUR MOB</div>
               <div className="text-2xl font-black text-amber-400 tracking-widest">{user.code}</div>
-              <p className="text-[11px] text-slate-500">Share this code with other players to grow your mob size and boost combat effectiveness.</p>
+              <p className="text-[11px] text-slate-500">Share this code freely: any player who enters it joins your mob, and you join theirs. It only recruits — it can never be used to get into your account.</p>
+            </div>
+
+            <div className="dark-card p-4 rounded-lg space-y-2 border border-red-900/60 text-center">
+              <div className="text-xs text-red-400 font-bold">YOUR RECOVERY KEY — NEVER SHARE IT</div>
+              <div className="text-2xl font-black text-red-400 tracking-widest">{user.recoveryCode}</div>
+              <p className="text-[11px] text-slate-500">⚠️ This key is your account credential — treat it like a password. If you lose this device, it's the only way back into your empire: recovering with it signs the new device in and this one out. Never share it, never post it, and don't confuse it with your recruit code above.</p>
             </div>
 
             <div className="dark-card p-4 rounded-lg space-y-3 border border-slate-800">
@@ -358,6 +460,31 @@ export default function App() {
                   <div className="text-base font-bold text-blue-400">{user.defensePower}</div>
                 </div>
               </div>
+            </div>
+
+            <div className="dark-card p-4 rounded-lg space-y-3 border border-red-900/60">
+              <h3 className="text-xs font-bold text-red-500 uppercase">Danger Zone</h3>
+              {!showDelete ? (
+                <>
+                  <p className="text-[11px] text-slate-500">Permanently delete your account and all gameplay data from the server, and remove you from other players' mobs. This cannot be undone.</p>
+                  <button onClick={() => setShowDelete(true)} className="w-full bg-red-900 hover:bg-red-800 py-2 text-xs font-bold rounded text-red-100 uppercase">Delete Account</button>
+                </>
+              ) : (
+                <>
+                  <p className="text-[11px] text-slate-400">Type your recovery key (the private key above — not your recruit code) to confirm — this is permanent and your progress cannot be restored.</p>
+                  <input
+                    type="text"
+                    placeholder="Enter your recovery key..."
+                    value={deleteCode}
+                    onChange={(e) => setDeleteCode(e.target.value)}
+                    className="w-full bg-slate-900 border border-red-800 rounded px-3 py-2 text-xs uppercase font-bold text-white focus:outline-none focus:border-red-500"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <button onClick={() => { setShowDelete(false); setDeleteCode(''); }} className="bg-slate-700 hover:bg-slate-600 py-2 text-xs font-bold rounded text-white uppercase">Cancel</button>
+                    <button onClick={deleteAccount} className="bg-red-700 hover:bg-red-600 py-2 text-xs font-bold rounded text-white uppercase">Delete Forever</button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}

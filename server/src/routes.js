@@ -2,17 +2,72 @@
  * REST API endpoints — ported 1:1 from the original prototype.
  */
 const express = require('express');
-const { getUser, findByUsername, findByCode, createUser, saveUser, listUsers } = require('./db');
+const { getUser, findByUsername, findByCode, createUser, saveUser, deleteUser, listUsers } = require('./db');
 const {
   MISSIONS, ITEMS, REAL_ESTATE,
-  computeBattlePower, processLevelUp, sanitizeUser, addLog,
+  computeBattlePower, processLevelUp, sanitizeUser, sanitizeOwnerUser, addLog,
 } = require('./game');
+const { issueToken, verifyToken, extractToken, generateRecoveryCode } = require('./auth');
+const {
+  clientIp, loginLimiter, tryConsumeCreation, creationRetryAfter,
+  isRecoveryLocked, recoveryLockRetryAfter, recordRecoveryFailure, clearRecoveryFailures,
+} = require('./ratelimit');
 
 const router = express.Router();
 
+// --- Session-token enforcement -------------------------------------------
+// Every state-changing endpoint, and GET /user/:id, requires the acting
+// account's session token (auth.js). getActorId pulls the acting user's
+// id out of the request (body userId for POSTs, :id param for /user/:id);
+// the presented token must hash-match THAT account. Missing, malformed,
+// or another account's token → 401 with no game state attached.
+// Public read-only data (catalogs, fight target lists) stays open — those
+// responses never contain either code or any credential material.
+
+function requireAuth(getActorId) {
+  return (req, res, next) => {
+    const actorId = getActorId(req);
+    const user = actorId ? getUser(actorId) : null;
+    if (!user || !verifyToken(user, extractToken(req))) {
+      return res.status(401).json({
+        error: 'Session token missing or invalid. Please log in again.',
+        authError: true,
+      });
+    }
+    req.authUser = user;
+    next();
+  };
+}
+
+const authBodyUser = requireAuth(req => req.body && req.body.userId);
+const authParamUser = requireAuth(req => req.params.id);
+
 // Auth & Load User
-router.post('/login', (req, res) => {
-  const { username } = req.body;
+//
+// Login is password-free, but a username alone no longer opens an
+// existing account:
+//   - New username → create the account and ISSUE a session token. The
+//     plaintext token is returned exactly once (here); only its SHA-256
+//     hash is stored. The account gets TWO codes: a public 5-char
+//     recruit code (`code`, shareable, for mob invites) and a private
+//     8-char recovery key (`recoveryCode`, a credential).
+//   - Existing username + a valid session token for that account →
+//     session resume, no new token.
+//   - Existing username + the correct RECOVERY KEY (sent in the `code`
+//     field) → device recovery: the token is ROTATED (new token
+//     issued, old one killed) and returned with the user. The public
+//     recruit code does NOT work here — it is not a credential.
+//   - Existing username + wrong key → 403, and the failure feeds the
+//     per-username recovery lockout (ratelimit.js): 5 failed attempts
+//     lock code-recovery for that username for 15 minutes.
+//   - Existing username with neither → 401 { needsCode: true }, and no
+//     user state is returned.
+//   Seeded bots can never be claimed: their stored token hash matches
+//   no token in existence, and the recovery path rejects them outright.
+// The route itself is rate-limited (loginLimiter, 10/min/IP), and
+// account creation is separately budgeted (5 new accounts/hour/IP).
+router.post('/login', loginLimiter, (req, res) => {
+  const { username, code } = req.body || {};
   if (!username || !String(username).trim()) {
     return res.status(400).json({ error: 'Username required' });
   }
@@ -21,12 +76,21 @@ router.post('/login', (req, res) => {
   let user = findByUsername(cleanName);
 
   if (!user) {
+    // Account-creation budget: blunts scripted mass-registration.
+    const ip = clientIp(req);
+    if (!tryConsumeCreation(ip)) {
+      res.set('Retry-After', String(creationRetryAfter(ip)));
+      return res.status(429).json({ error: 'Too many new accounts from this connection. Please try again later.' });
+    }
+    const { token, tokenHash } = issueToken();
     const id = `user_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
     const randomCode = Math.random().toString(36).substring(2, 7).toUpperCase();
     user = createUser({
       id,
       username: cleanName,
       code: randomCode,
+      recoveryCode: generateRecoveryCode(),
+      tokenHash,
       level: 1,
       exp: 0,
       expNext: 100,
@@ -46,16 +110,81 @@ router.post('/login', (req, res) => {
       lastTick: Date.now(),
       lastIncomeTick: Date.now(),
     });
+    return res.json({ user: sanitizeOwnerUser(user), token });
   }
 
-  res.json({ user: sanitizeUser(user) });
+  const isBot = user.id.startsWith('bot_');
+
+  // Session resume: the caller already holds this account's token.
+  if (!isBot && verifyToken(user, extractToken(req))) {
+    return res.json({ user: sanitizeOwnerUser(user) });
+  }
+
+  // Device recovery via the private recovery key (sent in the `code`
+  // field — the field name is unchanged from the client's perspective,
+  // but it is compared against recoveryCode, NEVER the public recruit
+  // code). Legacy accounts with no recovery key yet (NULL) cannot use
+  // this path until an authenticated session generates one for them.
+  if (code !== undefined && code !== null && String(code).trim() !== '') {
+    if (isRecoveryLocked(cleanName)) {
+      res.set('Retry-After', String(recoveryLockRetryAfter(cleanName)));
+      return res.status(429).json({
+        error: 'Too many failed recovery attempts for this account. Recovery is locked for a while — a signed-in device still works.',
+        authError: true,
+      });
+    }
+    const matches = !isBot && !!user.recoveryCode &&
+      String(code).trim().toUpperCase() === String(user.recoveryCode).toUpperCase();
+    if (!matches) {
+      recordRecoveryFailure(cleanName);
+      return res.status(403).json({ error: 'That recovery key does not match this account.' });
+    }
+    clearRecoveryFailures(cleanName);
+    const { token, tokenHash } = issueToken();
+    user.tokenHash = tokenHash;
+    saveUser(user);
+    return res.json({ user: sanitizeOwnerUser(user), token });
+  }
+
+  return res.status(401).json({
+    error: 'This mobster name is taken. Enter its recovery key to prove it is yours.',
+    needsCode: true,
+    authError: true,
+  });
 });
 
-// Refresh State
-router.get('/user/:id', (req, res) => {
+// Refresh State — owner only: the caller must hold this account's token.
+router.get('/user/:id', authParamUser, (req, res) => {
+  res.json({ user: sanitizeOwnerUser(req.authUser) });
+});
+
+// Delete Account (required by both app stores for apps with account creation).
+// Two ways to prove ownership: the account's session token (the normal
+// in-app path — the signed-in owner deleting their own account), or the
+// account's private RECOVERY KEY (JSON body field "code", or ?code= as
+// a fallback for clients/proxies that strip DELETE bodies). The public
+// recruit code does NOT confirm deletion — anyone the player recruited
+// may know it. The recovery key is shown only inside the owner's own
+// Mob tab.
+// Deleting an account that is already gone is a clean no-op, not an error.
+router.delete('/user/:id', (req, res) => {
   const user = getUser(req.params.id);
-  if (!user) return res.status(404).json({ error: 'User not found' });
-  res.json({ user: sanitizeUser(user) });
+  if (!user) return res.json({ success: true, deleted: false });
+
+  // Path 1: valid owner session token.
+  if (verifyToken(user, extractToken(req))) {
+    deleteUser(user.id);
+    return res.json({ success: true, deleted: true });
+  }
+
+  // Path 2: recovery-key confirmation.
+  const code = (req.body && req.body.code) || req.query.code;
+  if (!code || !user.recoveryCode || String(code).trim().toUpperCase() !== String(user.recoveryCode).toUpperCase()) {
+    return res.status(403).json({ error: 'Recovery key does not match this account' });
+  }
+
+  deleteUser(user.id);
+  res.json({ success: true, deleted: true });
 });
 
 // Catalog Fetch
@@ -64,7 +193,7 @@ router.get('/catalogs', (req, res) => {
 });
 
 // Do Mission API
-router.post('/mission/do', (req, res) => {
+router.post('/mission/do', authBodyUser, (req, res) => {
   const { userId, missionId } = req.body;
   const user = getUser(userId);
   const mission = MISSIONS.find(m => m.id === missionId);
@@ -94,12 +223,12 @@ router.post('/mission/do', (req, res) => {
     success: true,
     cashWon,
     xpWon: mission.xp,
-    user: sanitizeUser(user)
+    user: sanitizeOwnerUser(user)
   });
 });
 
 // Buy Equipment / Property API
-router.post('/shop/buy', (req, res) => {
+router.post('/shop/buy', authBodyUser, (req, res) => {
   const { userId, type, id } = req.body;
   const user = getUser(userId);
   if (!user) return res.status(400).json({ error: 'User missing' });
@@ -123,11 +252,11 @@ router.post('/shop/buy', (req, res) => {
   }
 
   saveUser(user);
-  res.json({ success: true, user: sanitizeUser(user) });
+  res.json({ success: true, user: sanitizeOwnerUser(user) });
 });
 
 // Banking System API
-router.post('/bank', (req, res) => {
+router.post('/bank', authBodyUser, (req, res) => {
   const { userId, action, amount } = req.body;
   const user = getUser(userId);
   if (!user) return res.status(400).json({ error: 'User missing' });
@@ -153,10 +282,14 @@ router.post('/bank', (req, res) => {
   }
 
   saveUser(user);
-  res.json({ success: true, user: sanitizeUser(user) });
+  res.json({ success: true, user: sanitizeOwnerUser(user) });
 });
 
 // PvP Fight Arena Endpoint
+// The target list is public read-only data by design: it exposes only
+// usernames, levels, and mob sizes (see privacy policy) — never invite
+// codes or credentials — so it does not require a token. Attacking, like
+// every other state change, does.
 router.get('/fight/targets/:userId', (req, res) => {
   const user = getUser(req.params.userId);
   if (!user) return res.status(400).json({ error: 'User missing' });
@@ -174,12 +307,13 @@ router.get('/fight/targets/:userId', (req, res) => {
   res.json({ targets });
 });
 
-router.post('/fight/attack', (req, res) => {
+router.post('/fight/attack', authBodyUser, (req, res) => {
   const { userId, targetId } = req.body;
   const attacker = getUser(userId);
   const defender = getUser(targetId);
 
   if (!attacker || !defender) return res.status(400).json({ error: 'Invalid participants' });
+  if (attacker.id === defender.id) return res.status(400).json({ error: 'You cannot attack yourself!' });
   if (attacker.stamina < 1) return res.status(400).json({ error: 'Not enough Stamina to attack!' });
   if (attacker.health < 25) return res.status(400).json({ error: 'Health too low to engage in fights! Visit Hospital.' });
 
@@ -225,20 +359,20 @@ router.post('/fight/attack', (req, res) => {
     won,
     cashStolen,
     expGained,
-    user: sanitizeUser(attacker)
+    user: sanitizeOwnerUser(attacker)
   });
 });
 
 // Mob Invite System API
-router.post('/mob/invite', (req, res) => {
+router.post('/mob/invite', authBodyUser, (req, res) => {
   const { userId, inviteCode } = req.body;
   const user = getUser(userId);
   if (!user) return res.status(400).json({ error: 'User missing' });
-  if (!inviteCode || !String(inviteCode).trim()) return res.status(400).json({ error: 'Invite code required' });
+  if (!inviteCode || !String(inviteCode).trim()) return res.status(400).json({ error: 'Recruit code required' });
 
   const targetMobster = findByCode(String(inviteCode).trim());
 
-  if (!targetMobster) return res.status(404).json({ error: 'Mobster code not found!' });
+  if (!targetMobster) return res.status(404).json({ error: 'Recruit code not found!' });
   if (targetMobster.id === user.id) return res.status(400).json({ error: 'You cannot add yourself!' });
   if (user.mobMembers.includes(targetMobster.id)) return res.status(400).json({ error: 'Already in your mob!' });
 
@@ -255,11 +389,11 @@ router.post('/mob/invite', (req, res) => {
   saveUser(user);
   saveUser(targetMobster);
 
-  res.json({ success: true, user: sanitizeUser(user) });
+  res.json({ success: true, user: sanitizeOwnerUser(user) });
 });
 
 // Hospital Heal API
-router.post('/hospital/heal', (req, res) => {
+router.post('/hospital/heal', authBodyUser, (req, res) => {
   const { userId } = req.body;
   const user = getUser(userId);
   if (!user) return res.status(400).json({ error: 'User missing' });
@@ -275,7 +409,7 @@ router.post('/hospital/heal', (req, res) => {
   addLog(user, `Healed to max health at local hospital for $${healCost.toLocaleString()}.`);
 
   saveUser(user);
-  res.json({ success: true, user: sanitizeUser(user) });
+  res.json({ success: true, user: sanitizeOwnerUser(user) });
 });
 
 module.exports = router;

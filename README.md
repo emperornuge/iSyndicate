@@ -12,6 +12,8 @@ with SQLite persistence.
 server/          Game API (Express + node:sqlite). Deploys to Fly.io.
   src/index.js   App bootstrap
   src/routes.js  All /api endpoints (login, missions, shop, bank, fight, mob, hospital)
+  src/auth.js    Device session tokens: issuance, rotation, hash-only storage; recovery keys
+  src/ratelimit.js  In-memory rate limits: login, account creation, recovery lockout, API ceiling
   src/game.js    Missions/items/real-estate catalogs, combat math, tick loop
   src/db.js      SQLite persistence (WAL mode, DATA_DIR configurable)
   Dockerfile     Production image
@@ -73,8 +75,28 @@ auto-incremented build number. No Mac required on your end, ever.
 
 ## Notes
 
-- Accounts are username-only (classic Storm8 style) — no passwords, no PII.
-  Usernames are stored server-side; sessions persist in the app via localStorage.
+- Accounts have no passwords (classic Storm8 spirit), but a username alone
+  no longer opens an account. At creation the server issues a random device
+  session token; the token lives in the app's local storage and is sent with
+  every request, while the server stores only its SHA-256 hash. Each account
+  has TWO codes, and they are not interchangeable:
+  - the **recruit code** (`code`, 5 characters) is public — share it so
+    other players can add you to their mob with `/api/mob/invite`. It is
+    not a credential and never grants account access.
+  - the **recovery key** (`recoveryCode`, 8 characters) is private — it's
+    the account's credential: entering it with your username on a new
+    device signs that device in and rotates the token, signing the old
+    device out, and it (or the session token) confirms account deletion.
+    Treat it like a password — it's shown only in your own Mob tab.
+  Failed recovery attempts are rate-limited with a per-account lockout
+  (5 failures → 15-minute lock). No PII is collected.
+- Rate limiting & CORS (production): `/api/login` allows 10 attempts/min/IP,
+  account creation is capped at 5 new accounts/hour/IP, and the whole API
+  has a 300 req/min/IP ceiling (see `server/src/ratelimit.js`; counters are
+  in-memory, single-process). Set `ALLOWED_ORIGINS` to the game's own
+  origin (comma-separated list) to lock CORS down — unset means permissive
+  for local dev. Set `TRUST_PROXY=1` behind the Caddy reverse proxy so
+  rate limits see the real client IP.
 - Privacy manifest (`ios/App/App/PrivacyInfo.xcprivacy`) declares the alias as
   a linked user ID used for app functionality, no tracking.
 - Expect a **17+ age rating** (crime/violence themes) at review.
