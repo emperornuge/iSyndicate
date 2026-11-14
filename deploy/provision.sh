@@ -21,7 +21,9 @@
 #               Needed to build the https://<IP>.sslip.io hostname.
 #   REPO_URL    Git URL used ONLY if this script is run outside a repo
 #               checkout and /opt/isyndicate is empty.
-#               Default: https://github.com/emperornuge/iSyndicate.git
+#               Default: git@github.com:emperornuge/iSyndicate.git (SSH —
+#               the repo is private, so this fallback needs a read-only
+#               deploy key on the VM; see deploy/DEPLOY-WEB.md).
 #
 # Console-side prerequisites (human, one time) are in deploy/oracle-firewall.md:
 # the VM must exist, have a public IP, and its OCI security list must allow
@@ -40,7 +42,7 @@ BACKUP_DIR="/var/backups/isyndicate"      # DB backups (see DEPLOY-WEB.md)
 SERVER_PORT="3000"                        # Node listens here; Caddy proxies to it
 NODE_MAJOR="24"                           # server requires >=22.5 (node:sqlite)
 PLACEHOLDER_IP="203.0.113.10"             # placeholder in deploy/Caddyfile
-REPO_URL="${REPO_URL:-https://github.com/emperornuge/iSyndicate.git}"
+REPO_URL="${REPO_URL:-git@github.com:emperornuge/iSyndicate.git}"
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -131,10 +133,11 @@ if [ -f "${SRC_DIR}/package.json" ]; then
   fi
 elif [ ! -d "${APP_DIR}/.git" ]; then
   log "No local checkout found — cloning ${REPO_URL}"
-  # Public-repo fetch as root into a temp dir (ownership fixed by the
-  # chown -R below, before anything runs the code).
+  # Private-repo fetch as root into a temp dir (ownership fixed by the
+  # chown -R below, before anything runs the code). Requires a read-only
+  # deploy key on the VM; a bare https clone of a private repo fails.
   TMP_CLONE="$(mktemp -d)"
-  git clone "${REPO_URL}" "${TMP_CLONE}/app"
+  git clone "${REPO_URL}" "${TMP_CLONE}/app" || die "Clone failed — the repo is private. Either rsync a checkout up from an authorized machine, or add a read-only deploy key to the repo and re-run (see deploy/DEPLOY-WEB.md)."
   rsync -a "${TMP_CLONE}/app/" "${APP_DIR}/"
   rm -rf "${TMP_CLONE}"
 else
