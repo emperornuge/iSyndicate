@@ -147,7 +147,7 @@ RECOVERY KEY is the private credential. They are not interchangeable.
 
 All gameplay (missions, PvP fights, shop, real estate, bank, hospital,
 mob invites) is fully functional against our live game server. Three
-seeded AI rivals (Don_Corleone, Scarface_Tony, Soprano_Tony) appear in
+seeded AI rivals (Don_Moretti, Don_Calabrese, Don_Vendetti) appear in
 the Fight tab so combat can be tested immediately.
 
 Notes on content: the "Underground Casino" is an income-producing

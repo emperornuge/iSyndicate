@@ -175,10 +175,13 @@ function sanitizeOwnerUser(user) {
 // ==========================================================
 
 function seedBots() {
+  // Original characters only — every boss is a Don, and none of them
+  // belongs to a movie studio. (Renamed 2026-11-14: the original seeds
+  // referenced Paramount/Universal/HBO characters.)
   const bots = [
-    { id: 'bot_1', username: 'Don_Corleone', code: 'BOT001', level: 10, mobSize: 15, cash: 50000, bank: 1000000 },
-    { id: 'bot_2', username: 'Scarface_Tony', code: 'BOT002', level: 5, mobSize: 8, cash: 12000, bank: 20000 },
-    { id: 'bot_3', username: 'Soprano_Tony', code: 'BOT003', level: 2, mobSize: 3, cash: 1500, bank: 5000 }
+    { id: 'bot_1', username: 'Don_Moretti', code: 'BOT001', level: 10, mobSize: 15, cash: 50000, bank: 1000000 },
+    { id: 'bot_2', username: 'Don_Calabrese', code: 'BOT002', level: 5, mobSize: 8, cash: 12000, bank: 20000 },
+    { id: 'bot_3', username: 'Don_Vendetti', code: 'BOT003', level: 2, mobSize: 3, cash: 1500, bank: 5000 }
   ];
 
   for (const b of bots) {
@@ -212,6 +215,15 @@ function seedBots() {
         lastIncomeTick: Date.now()
       });
       console.log(`Seeded bot: ${b.username}`);
+    } else {
+      // Bot identities are ours to rename: if an older database still
+      // carries a previous seed name for this bot id, bring it current.
+      const existing = getUser(b.id);
+      if (existing.username !== b.username) {
+        existing.username = b.username;
+        saveUser(existing);
+        console.log(`Renamed bot ${b.id} -> ${b.username}`);
+      }
     }
   }
 }

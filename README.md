@@ -100,5 +100,5 @@ auto-incremented build number. No Mac required on your end, ever.
 - Privacy manifest (`ios/App/App/PrivacyInfo.xcprivacy`) declares the alias as
   a linked user ID used for app functionality, no tracking.
 - Expect a **17+ age rating** (crime/violence themes) at review.
-- The three seeded bots (Don_Corleone, Scarface_Tony, Soprano_Tony) give day-one
+- The three seeded bots (Don_Moretti, Don_Calabrese, Don_Vendetti) give day-one
   players fight targets and mob codes before real players arrive.
