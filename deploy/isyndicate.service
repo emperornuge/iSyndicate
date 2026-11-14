@@ -1,0 +1,29 @@
+[Unit]
+Description=iSyndicate game server (Express + SQLite)
+Documentation=file:///opt/isyndicate/deploy/DEPLOY-WEB.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=isyndicate
+Group=isyndicate
+WorkingDirectory=/opt/isyndicate/server
+ExecStart=/usr/bin/node src/index.js
+# DATA_DIR must match server/src/db.js: the SQLite file is $DATA_DIR/game.db.
+# Keep it OUTSIDE the code checkout so `git pull` / re-deploys never touch it.
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=DATA_DIR=/var/lib/isyndicate
+Restart=on-failure
+RestartSec=3
+
+# Hardening: the server only ever writes to its data dir.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/isyndicate
+
+[Install]
+WantedBy=multi-user.target

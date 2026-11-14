@@ -1,0 +1,76 @@
+# =============================================================================
+# iSyndicate — Caddyfile for the Oracle Always Free web deployment
+#
+# REPLACE the placeholder IP below with the VM's public IPv4 address
+# (deploy/provision.sh does this automatically with sed). The hostname
+# <IP>.sslip.io resolves to that IP via sslip.io's wildcard DNS — no domain
+# purchase or DNS account needed. Caddy then obtains a real Let's Encrypt
+# certificate for it automatically (ports 80 + 443 must be reachable; see
+# deploy/oracle-firewall.md).
+#
+# Routing:
+#   /api/*, /healthz   -> reverse proxy to the Node server on 127.0.0.1:3000
+#   /privacy, /privacy-policy.html          -> metadata/privacy-policy.html
+#   /delete-account, /delete-account.html   -> metadata/delete-account.html
+#   everything else    -> the built web client (client/dist), SPA fallback
+#
+# Later, with a real domain: change only the site address on the next line
+# (e.g. `play.example.com {`) and re-run provision.sh / reload Caddy.
+# =============================================================================
+
+203.0.113.10.sslip.io {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/isyndicate-access.log
+		format json
+	}
+
+	# Game API and health check — handled by Node (server/src/index.js).
+	handle /api/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+	handle /healthz {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	# Policy pages. provision.sh copies metadata/*.html into
+	# /var/www/isyndicate-pages/. The clean URLs are the stable links to
+	# paste into the App Store / Google Play listings.
+	@privacy path /privacy
+	handle @privacy {
+		root * /var/www/isyndicate-pages
+		rewrite * /privacy-policy.html
+		file_server
+	}
+	@delete_account path /delete-account
+	handle @delete_account {
+		root * /var/www/isyndicate-pages
+		rewrite * /delete-account.html
+		file_server
+	}
+	@page_files path /privacy-policy.html /delete-account.html
+	handle @page_files {
+		root * /var/www/isyndicate-pages
+		file_server
+	}
+
+	# Fingerprinted Vite assets — cache hard.
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	# The game itself: static client build with SPA fallback.
+	handle {
+		root * /opt/isyndicate/client/dist
+		try_files {path} /index.html
+		file_server
+	}
+}
