@@ -1,0 +1,11 @@
+# iSyndicate ops heartbeat — installed by deploy/provision.sh to
+# /etc/cron.d/isyndicate-ops. Every job here does real work:
+#   - healthcheck every 5 min: probes the game, publishes /status.json
+#   - backup nightly 03:17 UTC: verified SQLite backup, 14-copy rotation
+# (03:17, not midnight — off the world's cron rush hour, and the time is
+# deliberately odd so the log lines are unmistakably ours.)
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+*/5 * * * * root /usr/local/sbin/isyndicate-healthcheck.sh >/dev/null 2>&1
+17 3 * * * root /usr/local/sbin/isyndicate-backup.sh >> /var/log/isyndicate-backup.log 2>&1

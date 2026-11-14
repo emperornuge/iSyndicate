@@ -9,6 +9,8 @@ Goal: the full game — Node server + built web client — live at
 ```
 internet ──HTTPS──> Caddy (this VM, :80/:443, auto Let's Encrypt)
                       ├── /            -> static files: client/dist (the game)
+                      ├── /about, /status, /status.json
+                      │                -> static files: site/*.html + monitor output
                       ├── /privacy, /delete-account
                       │                -> static files: metadata/*.html
                       └── /api/*, /healthz
@@ -129,21 +131,47 @@ changes. For a quick restart only: `sudo systemctl restart isyndicate`.
 ⚠️ Never delete or move `/var/lib/isyndicate` — that's the player database,
 deliberately kept outside the code checkout so updates can't touch it.
 
-## Backing up the player database
+## The heartbeat: site, status, backups (deploy/ops/)
 
-Single file: `/var/lib/isyndicate/game.db` (SQLite, WAL mode). Use
-SQLite's online backup (installed by `provision.sh` as the `sqlite3` CLI)
-so the copy is consistent even mid-game:
+The box has a public face and a pulse, and every beat does real work —
+this is also what keeps the VM from ever reading as "idle" to Oracle
+(see the reclaim note under Logs & troubleshooting):
+
+- **`/about`** — the game's front door (`site/about.html`): pitch, Play
+  button, links to status/privacy/deletion.
+- **`/status`** — live server status (`site/status.html`), rendering
+  `/status.json`.
+- **Health monitor** — `deploy/ops/isyndicate-healthcheck.sh`, cron every
+  5 minutes: probes `127.0.0.1:3000/healthz`, atomically rewrites
+  `/var/www/isyndicate-pages/status.json`, appends to
+  `/var/log/isyndicate-health.log`. A status report older than ~12
+  minutes means the monitor itself is down — the page says so.
+- **Nightly backup** — `deploy/ops/isyndicate-backup.sh`, cron at 03:17
+  UTC: verified backup of the player DB (below).
+
+All of it is installed by `provision.sh` (scripts to `/usr/local/sbin`,
+schedule to `/etc/cron.d/isyndicate-ops`) — no manual cron setup.
+
+Verify after deploy:
 
 ```bash
-sudo sqlite3 /var/lib/isyndicate/game.db \
-  ".backup /var/backups/isyndicate/game-$(date +%F-%H%M).db"
+cat /var/www/isyndicate-pages/status.json   # game:"up", recent checkedAt
+curl -s https://<VM_IP>.sslip.io/status     # page loads
+ls -lt /var/backups/isyndicate | head       # first backup after 03:17 UTC
+tail /var/log/isyndicate-health.log         # one line every 5 minutes
 ```
 
-Nightly cron (root) — write to `/etc/cron.d/isyndicate-backup`:
+## Backing up the player database
 
-```cron
-15 4 * * * root sqlite3 /var/lib/isyndicate/game.db ".backup /var/backups/isyndicate/game-$(date +\%F).db" && find /var/backups/isyndicate -name 'game-*.db' -mtime +14 -delete
+Automated nightly (above): online backup → `PRAGMA integrity_check` on
+the copy (a copy that fails is deleted and the run fails loudly) →
+rotation keeps the newest 14 verified copies in
+`/var/backups/isyndicate`, logged to `/var/log/isyndicate-backup.log`.
+
+Manual backup, any time (SQLite online backup, safe mid-game):
+
+```bash
+sudo /usr/local/sbin/isyndicate-backup.sh
 ```
 
 Restore = stop the service, copy a backup over `game.db` (also remove any
@@ -179,3 +207,6 @@ tail -f /var/log/caddy/isyndicate-access.log   # HTTP access log (JSON)
   instances that stay nearly idle for 7 days (CPU/network/memory all under
   ~20%). A live game with players is normally fine; a forgotten test VM is
   not. There's no warning email you can rely on — keep the backups.
+  The ops heartbeat (5-min health monitor, nightly backup, real site and
+  game traffic) keeps the box visibly *working*; it lowers this risk, it
+  does not repeal Oracle's rule.

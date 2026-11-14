@@ -12,6 +12,9 @@
 #   /api/*, /healthz   -> reverse proxy to the Node server on 127.0.0.1:3000
 #   /privacy, /privacy-policy.html          -> metadata/privacy-policy.html
 #   /delete-account, /delete-account.html   -> metadata/delete-account.html
+#   /about             -> site/about.html (the game's public front door)
+#   /status            -> site/status.html (renders /status.json)
+#   /status.json       -> written every 5 min by deploy/ops health monitor
 #   everything else    -> the built web client (client/dist), SPA fallback
 #
 # Later, with a real domain: change only the site address on the next line
@@ -60,6 +63,29 @@
 	@page_files path /privacy-policy.html /delete-account.html
 	handle @page_files {
 		root * /var/www/isyndicate-pages
+		file_server
+	}
+
+	# The site around the game (site/ in the repo, published by
+	# provision.sh into the same pages dir): a front door and a status
+	# page. The game itself stays at / — these never shadow it.
+	@about path /about
+	handle @about {
+		root * /var/www/isyndicate-pages
+		rewrite * /about.html
+		file_server
+	}
+	@status path /status
+	handle @status {
+		root * /var/www/isyndicate-pages
+		rewrite * /status.html
+		file_server
+	}
+	# Written atomically by the health monitor every 5 minutes.
+	@status_json path /status.json
+	handle @status_json {
+		root * /var/www/isyndicate-pages
+		header Cache-Control "no-store"
 		file_server
 	}
 

@@ -164,6 +164,9 @@ chmod -R a+rX "${APP_DIR}/client/dist"
 log "Publishing privacy / delete-account pages to ${PAGES_DIR}"
 install -m 644 "${APP_DIR}/metadata/privacy-policy.html" "${PAGES_DIR}/privacy-policy.html"
 install -m 644 "${APP_DIR}/metadata/delete-account.html" "${PAGES_DIR}/delete-account.html"
+log "Publishing site pages (about / status) to ${PAGES_DIR}"
+install -m 644 "${APP_DIR}/site/about.html" "${PAGES_DIR}/about.html"
+install -m 644 "${APP_DIR}/site/status.html" "${PAGES_DIR}/status.html"
 chmod -R a+rX "${PAGES_DIR}"
 
 # --------------------------------------------------------------------------
@@ -174,6 +177,18 @@ install -m 644 "${SCRIPT_DIR}/isyndicate.service" /etc/systemd/system/isyndicate
 systemctl daemon-reload
 systemctl enable isyndicate.service
 systemctl restart isyndicate.service
+
+# --------------------------------------------------------------------------
+# 6b. Ops heartbeat — the server's pulse, and every beat does real work:
+#     health monitor every 5 min (publishes /status.json for the /status
+#     page) and a nightly integrity-verified DB backup with rotation.
+#     Scripts live in deploy/ops/ and are env-overridable for testing.
+# --------------------------------------------------------------------------
+log "Installing ops heartbeat (health monitor + nightly verified backup)"
+install -m 755 "${SCRIPT_DIR}/ops/isyndicate-healthcheck.sh" /usr/local/sbin/isyndicate-healthcheck.sh
+install -m 755 "${SCRIPT_DIR}/ops/isyndicate-backup.sh" /usr/local/sbin/isyndicate-backup.sh
+install -m 644 "${SCRIPT_DIR}/ops/isyndicate-ops.cron" /etc/cron.d/isyndicate-ops
+touch /var/log/isyndicate-health.log /var/log/isyndicate-backup.log
 
 # --------------------------------------------------------------------------
 # 7. Caddy (TLS + static host + /api reverse proxy)
@@ -218,12 +233,18 @@ done
 [ -n "${HEALTH}" ] || die "Server did not answer /healthz — check: journalctl -u isyndicate -e"
 echo "healthz: ${HEALTH}"
 
+# First heartbeat now, so /status is truthful from minute one instead of
+# waiting for the first cron tick. Best-effort: cron retries every 5 min.
+/usr/local/sbin/isyndicate-healthcheck.sh || true
+
 cat <<EOF
 
 ========================================================================
  iSyndicate is deployed.
 
    Game:      https://${SITE_HOST}/
+   About:     https://${SITE_HOST}/about
+   Status:    https://${SITE_HOST}/status
    Privacy:   https://${SITE_HOST}/privacy
    Deletion:  https://${SITE_HOST}/delete-account
    API check: https://${SITE_HOST}/healthz
