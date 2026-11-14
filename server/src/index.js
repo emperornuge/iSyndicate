@@ -50,7 +50,7 @@ app.get('/healthz', (req, res) => res.json({ ok: true, time: Date.now() }));
 app.use('/api', generalLimiter, routes);
 
 app.get('/', (req, res) => {
-  res.send('iSyndicate API — game server running. The iOS app talks to /api.');
+  res.send('iSyndicate API — game server running. The web client and the iOS/Android apps talk to /api.');
 });
 
 const PORT = process.env.PORT || 3000;

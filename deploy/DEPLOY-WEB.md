@@ -59,20 +59,24 @@ internet ──HTTPS──> Caddy (this VM, :80/:443, auto Let's Encrypt)
 - Oracle Always Free account + VM created and 80/443 open in the OCI
   security list — full click-path in **[oracle-firewall.md](oracle-firewall.md)**.
 - SSH access to the VM as `ubuntu` (key from VM creation).
-- This repo available on the VM (clone or copy), or direct `git clone` from
-  the VM (the repo is public: `https://github.com/emperornuge/iSyndicate.git`).
+- This repo available on the VM. **The repo is private**, so a bare
+  `git clone https://…` from the VM will not work: either copy a checkout
+  up (`rsync`/`scp` from an authorized machine — the normal path), or add
+  a VM-specific read-only deploy key to the repo and clone over SSH.
 
 ## Steps: account exists → game live
 
 1. **Owner:** finish every step in [oracle-firewall.md](oracle-firewall.md).
    Note the VM's public IP.
-2. **Get the code onto the VM** (agent or owner):
+2. **Get the code onto the VM** (agent or owner) — repo is private, so
+   copy a checkout up from an authorized machine:
    ```bash
-   ssh -i ~/isyndicate-oci.key ubuntu@<VM_PUBLIC_IP>
-   git clone https://github.com/emperornuge/iSyndicate.git
+   rsync -az --exclude node_modules --exclude .git ./ ubuntu@<VM_PUBLIC_IP>:~/iSyndicate/
+   ssh ubuntu@<VM_PUBLIC_IP>
    cd iSyndicate
    ```
-   (Or `scp -r` a local checkout up — `provision.sh` works from any checkout.)
+   (`provision.sh` works from any checkout. Alternative: a read-only
+   deploy key on the VM + `git clone git@github.com:emperornuge/iSyndicate.git`.)
 3. **Provision** (agent or owner):
    ```bash
    sudo bash deploy/provision.sh
@@ -116,14 +120,16 @@ curl -s https://<IP>.sslip.io/delete-account | head -3
 
 ## Shipping updates
 
-The app directory `/opt/isyndicate` is a full git checkout owned by the
-`isyndicate` user:
+Re-copy the code and re-run provisioning — it is idempotent (deps,
+rebuild, pages, restart):
 
 ```bash
-cd /opt/isyndicate
-sudo -u isyndicate git pull
-sudo bash deploy/provision.sh     # idempotent: deps, rebuild, pages, restart
+rsync -az --exclude node_modules --exclude .git ./ ubuntu@<VM_PUBLIC_IP>:~/iSyndicate/
+ssh ubuntu@<VM_PUBLIC_IP> 'cd iSyndicate && sudo bash deploy/provision.sh'
 ```
+
+(If the VM was set up with a repo deploy key instead, `git pull` inside
+the checkout works too — same provision step afterwards.)
 
 That one flow covers server changes, client changes, and policy-page
 changes. For a quick restart only: `sudo systemctl restart isyndicate`.

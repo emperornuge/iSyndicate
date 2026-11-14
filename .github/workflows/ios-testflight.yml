@@ -6,7 +6,7 @@
 # profiles to export or rotate by hand.
 #
 # Required GitHub secrets (repo Settings -> Secrets and variables -> Actions):
-#   API_URL           https URL of the hosted game server, e.g. https://isyndicate-api.fly.dev
+#   API_URL           https URL of the hosted game server, e.g. https://<VM_PUBLIC_IP>.sslip.io
 #   ASC_KEY_ID        App Store Connect API key ID (10-char, e.g. ABC123DEFG)
 #   ASC_ISSUER_ID     App Store Connect issuer ID (UUID)
 #   ASC_PRIVATE_KEY   Contents of the AuthKey_<KEY_ID>.p8 file (the whole key text)

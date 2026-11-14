@@ -3,7 +3,7 @@
  *
  * NOTE (single-process caveat): all counters live in this process's
  * memory. That is fine at this game's scale — the server is a single
- * Node process (systemd/Fly single instance). If the API ever runs as
+ * Node process (one systemd instance on the Oracle VM). If the API ever runs as
  * multiple processes/replicas, these limits become per-instance and a
  * shared store (Redis etc.) would be needed. Counters also reset when
  * the process restarts.

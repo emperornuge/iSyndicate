@@ -84,7 +84,15 @@ router.post('/login', loginLimiter, (req, res) => {
     }
     const { token, tokenHash } = issueToken();
     const id = `user_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-    const randomCode = Math.random().toString(36).substring(2, 7).toUpperCase();
+    // Recruit codes must be unique: /mob/invite looks players up BY code,
+    // so a collision would recruit the wrong mobster. 5 chars from a
+    // 36-symbol alphabet is ~60M combinations, but check anyway.
+    let randomCode = '';
+    for (let attempt = 0; attempt < 10 && !randomCode; attempt++) {
+      const candidate = Math.random().toString(36).substring(2, 7).toUpperCase();
+      if (candidate.length === 5 && !findByCode(candidate)) randomCode = candidate;
+    }
+    if (!randomCode) return res.status(500).json({ error: 'Could not allocate a recruit code. Please try again.' });
     user = createUser({
       id,
       username: cleanName,

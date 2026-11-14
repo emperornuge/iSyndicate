@@ -6,3 +6,4 @@ server/data/
 *.db-shm
 .DS_Store
 build/
+.env

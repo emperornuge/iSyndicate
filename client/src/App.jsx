@@ -449,7 +449,7 @@ export default function App() {
                 </div>
                 <div className="bg-slate-900 p-2 rounded border border-slate-800">
                   <div className="text-slate-400">Active Loadout</div>
-                  <div className="text-base font-bold text-slate-200">{Math.min(user.mobSize, Object.values(user.inventory).reduce((a, b) => a + b, 0))} items</div>
+                  <div className="text-base font-bold text-slate-200">{['weapon', 'armor', 'vehicle'].reduce((sum, type) => sum + Math.min(user.mobSize, catalogs.items.filter((i) => i.type === type).reduce((a, i) => a + (user.inventory[i.id] || 0), 0)), 0)} items</div>
                 </div>
                 <div className="bg-slate-900 p-2 rounded border border-slate-800">
                   <div className="text-slate-400">Calculated Attack</div>
