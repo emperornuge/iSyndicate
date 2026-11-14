@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">iSyndicate</string>
+    <string name="title_activity_main">iSyndicate</string>
+    <string name="package_name">com.isyndicate.game</string>
+    <string name="custom_url_scheme">com.isyndicate.game</string>
+</resources>

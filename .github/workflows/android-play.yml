@@ -1,0 +1,135 @@
+# Builds the Capacitor Android app on an Ubuntu runner and produces a
+# signed release AAB (Android App Bundle) as a downloadable workflow
+# artifact. It does NOT upload to Google Play: no Play publisher API
+# (service account) is set up, so the release path is: download the AAB
+# artifact from the finished run, then upload it by hand in Play Console
+# (Testing -> Internal testing for the first track).
+#
+# Runs on demand from the Actions tab (workflow_dispatch) and on pushes to
+# main that touch the client, the Android shell, or the build config —
+# server-only changes don't need a new bundle.
+#
+# Required GitHub secrets (repo Settings -> Secrets and variables -> Actions):
+#   API_URL                  https URL of the hosted game server, e.g.
+#                            https://isyndicate-api.fly.dev (same value as iOS)
+#   ANDROID_KEYSTORE_BASE64  Base64 of the upload keystore (.jks/.keystore):
+#                            base64 -w0 release.keystore  (macOS: base64 -i release.keystore)
+#   ANDROID_KEY_ALIAS        Alias of the upload key inside the keystore
+#   ANDROID_KEYSTORE_PASSWORD  Keystore password
+#   ANDROID_KEY_PASSWORD     Key password (often the same as the keystore one)
+#
+# One-time Google-side setup (all in the browser):
+#   1. Enroll in Google Play Console ($25 one-time) and create the app
+#      record for `com.isyndicate.game`.
+#   2. Create an upload keystore locally and keep the original file +
+#      passwords somewhere safe — losing it is a support ticket to Google:
+#        keytool -genkeypair -v -keystore release.keystore \
+#          -alias isyndicate-upload -keyalg RSA -keysize 2048 -validity 10000
+#      (Play App Signing holds the real app signing key; this is only the
+#      upload key, and it can be reset by Google if truly lost.)
+#   3. Base64 the keystore and add the four ANDROID_* secrets above, plus
+#      API_URL (shared with the iOS workflow).
+#   4. First AAB upload must be done by hand in Play Console (new apps
+#      can't take their first bundle from an API anyway).
+#
+# Signing note: the Gradle build has no hardcoded signing config — the
+# keystore is decoded into the runner's temp dir (never into the repo) and
+# handed to AGP via the android.injected.signing.* properties on the
+# Gradle command line. If a future AGP upgrade stops honoring those, add a
+# signingConfig to android/app/build.gradle reading a keystore.properties
+# file instead and drop the -P flags.
+
+name: Android Play (AAB)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'client/**'
+      - 'android/**'
+      - 'capacitor.config.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/android-play.yml'
+
+concurrency:
+  group: android-play
+  cancel-in-progress: false
+
+jobs:
+  build-aab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check required secrets
+        run: |
+          missing=0
+          for name in API_URL ANDROID_KEYSTORE_BASE64 ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
+            val="$(printenv "SECRET_$name")"
+            if [ -z "$val" ]; then echo "::error::Missing secret: $name"; missing=1; fi
+          done
+          if [ "$missing" = "1" ]; then
+            echo "::error::Add the missing secrets under repo Settings -> Secrets and variables -> Actions, then re-run."
+            exit 1
+          fi
+        env:
+          SECRET_API_URL: ${{ secrets.API_URL }}
+          SECRET_ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Build web bundle
+        env:
+          VITE_API_URL: ${{ secrets.API_URL }}
+        run: npm run build:client
+
+      - name: Sync Capacitor Android shell
+        run: npx cap sync android
+
+      - name: Decode upload keystore
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+
+      - name: Build signed release AAB
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew bundleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.keystore" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: isyndicate-release-aab
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
