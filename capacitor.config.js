@@ -1,5 +1,5 @@
-// NOTE: appId / appName are placeholders until the final game name is chosen.
-// Renaming later = one-line change here + a new App Store Connect record.
+// appId / appName are final (iSyndicate). Renaming later = one-line change
+// here + new store records on both platforms.
 const config = {
   appId: 'com.isyndicate.game',
   appName: 'iSyndicate',
